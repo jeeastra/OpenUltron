@@ -80,7 +80,7 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;27.2.12479018" > /dev/null
           export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          cd frontend && npm ci && npm run build:tauri
+          cd frontend && npx -y npm@11.19.0 ci && npm run build:tauri
           cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
       - uses: actions/upload-artifact@v4
         with:
