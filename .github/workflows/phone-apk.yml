@@ -12,58 +12,138 @@ jobs:
               s = open(p, encoding="utf-8").read()
               assert s.count(a) == 1, f"Code badal gaya hai: {p}: {a}"
               open(p, "w", encoding="utf-8").write(s.replace(a, b))
-          
-          open("frontend/src/lib/youtube.ts", "w", encoding="utf-8").write(r'''import { invoke } from '@tauri-apps/api/core';
-          
-          const KEY = 'ultron.youtube';
-          type Saved = { id: string; views?: Record<string, number> };
-          
-          const fetchPage = async (kind: 'ytpage' | 'ytfeed', query: string): Promise<string> =>
-            (await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind, query })).page ?? '';
-          
-          /** "connect channel @name" and "youtube report". Public numbers only, latest uploads. */
+
+          open("frontend/src/lib/youtube.ts", "w", encoding="utf-8").write(r'''const KEY = 'ultron.youtube.oauth';
+          const REDIRECT = 'http://127.0.0.1:8765';
+          const SCOPE = 'https://www.googleapis.com/auth/yt-analytics.readonly https://www.googleapis.com/auth/youtube.readonly';
+          type Saved = { id: string; secret: string; refresh: string };
+
+          const b64 = (bytes: Uint8Array): string =>
+            btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+          async function token(data: Record<string, string>) {
+            const res = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams(data) });
+            const json = await res.json();
+            if (!res.ok) throw new Error(json.error_description || json.error || 'login fail');
+            return json;
+          }
+
+          /** A form of its own, so the client secret never goes into the chat or to the AI. */
+          function setup(): void {
+            document.getElementById('yt-setup')?.remove();
+            const box = document.createElement('div');
+            box.id = 'yt-setup';
+            box.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b1020;color:#fff;padding:48px 20px 20px;overflow:auto;font:16px system-ui';
+            const add = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElementTagNameMap[K] => {
+              const e = document.createElement(tag);
+              e.textContent = text;
+              e.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin:0 0 12px;padding:12px;border-radius:10px;color:#fff;background:#1b2442;border:1px solid #3a4778;font:inherit';
+              box.append(e);
+              return e;
+            };
+            add('p', 'YouTube Analytics (sirf padhne ki ijazat)');
+            const id = add('input'); id.placeholder = 'Client ID';
+            const secret = add('input'); secret.placeholder = 'Client secret'; secret.type = 'password';
+            const make = add('button', '1. Login link banao');
+            const link = add('textarea'); link.readOnly = true; link.rows = 4; link.placeholder = 'Ye link copy karke browser me kholo';
+            const back = add('textarea'); back.rows = 4; back.placeholder = 'Login ke baad browser ke address bar ka poora link yahan paste karo';
+            const done = add('button', '2. Connect karo');
+            const note = add('p');
+            add('button', 'Band karo').onclick = () => box.remove();
+            let verifier = '';
+            let state = '';
+            make.onclick = async () => {
+              if (!id.value.trim() || !secret.value.trim()) { note.textContent = 'Pehle Client ID aur secret daalo.'; return; }
+              verifier = b64(crypto.getRandomValues(new Uint8Array(48)));
+              state = b64(crypto.getRandomValues(new Uint8Array(16)));
+              const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+              link.value = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+                client_id: id.value.trim(), redirect_uri: REDIRECT, response_type: 'code', scope: SCOPE, state,
+                code_challenge: b64(new Uint8Array(hash)), code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent',
+              });
+              link.select();
+              note.textContent = 'Link par der tak dabakar copy karo. Is screen ko band mat karna.';
+            };
+            done.onclick = async () => {
+              try {
+                const q = new URL(back.value.trim()).searchParams;
+                if (!verifier || q.get('state') !== state || !q.get('code')) throw new Error('Naya login link banakar dobara karo.');
+                const t = await token({ client_id: id.value.trim(), client_secret: secret.value.trim(), code: q.get('code')!, code_verifier: verifier, redirect_uri: REDIRECT, grant_type: 'authorization_code' });
+                localStorage.setItem(KEY, JSON.stringify({ id: id.value.trim(), secret: secret.value.trim(), refresh: t.refresh_token }));
+                note.textContent = 'Connect ho gaya! Band karke poochho: channel ka kya chal raha hai';
+              } catch (e) {
+                note.textContent = 'Nahi hua: ' + (e as Error).message;
+              }
+            };
+            document.body.append(box);
+          }
+
+          const day = (ago: number): string => new Date(Date.now() - ago * 86400000).toISOString().slice(0, 10);
+
+          /** "connect analytics" once, then any question about the channel. */
           export async function youtubeCommand(said: string): Promise<string | null> {
             const text = said.trim().replace(/^(?:(?:hey|ok|okay)\s+)?(?:ultron[\s,.!]+)?/i, '').replace(/[.!?]+$/, '');
-            const join = text.match(/^(?:connect (?:my )?(?:youtube )?channel|my channel is)\s+@?([\w.-]+)$/i);
-            const report = /^(?:my )?(?:youtube|channel) (?:report|stats)(?: (?:batao|dikhao))?$/i.test(text);
-            if (!join && !report) return null;
+            if (/^connect (?:my )?(?:youtube )?analytics$/i.test(text)) { setup(); return 'Screen par diye do steps karo.'; }
+            if (!/(channel|youtube|चैनल|यूट्यूब).*(kya chal|kaisa|report|stats|analytics|analysis|views|subscriber|performance|क्या चल|कैसा|रिपोर्ट)|(analytics|subscribers|watch time) (batao|kitne|kitna)/i.test(text)) return null;
+            const saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
+            if (!saved) return 'Analytics juda nahi hai. Likho: connect analytics';
             try {
-              let saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
-              if (join) {
-                const id = (await fetchPage('ytpage', join[1])).match(/(?:channel_id=|"externalId":"|\/channel\/)(UC[\w-]{22})/)?.[1];
-                if (!id) return 'Channel nahi mila. Sahi handle type karke bhejo.';
-                saved = { id };
+              const { access_token } = await token({ client_id: saved.id, client_secret: saved.secret, refresh_token: saved.refresh, grant_type: 'refresh_token' });
+              const get = async (url: string, params: Record<string, string>) => {
+                const res = await fetch(url + '?' + new URLSearchParams(params), { headers: { Authorization: 'Bearer ' + access_token } });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+              };
+              const report = 'https://youtubeanalytics.googleapis.com/v2/reports';
+              const metrics = 'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost';
+              const range = (from: number, to: number) => ({ ids: 'channel==MINE', startDate: day(from), endDate: day(to) });
+              const [now, old, top, channel] = await Promise.all([
+                get(report, { ...range(28, 1), metrics }),
+                get(report, { ...range(56, 29), metrics }),
+                get(report, { ...range(28, 1), metrics: 'views,averageViewPercentage', dimensions: 'video', sort: '-views', maxResults: '3' }),
+                get('https://www.googleapis.com/youtube/v3/channels', { part: 'statistics', mine: 'true' }),
+              ]);
+              const n: number[] = now.rows?.[0] ?? [0, 0, 0, 0, 0, 0];
+              const o: number[] = old.rows?.[0] ?? [0, 0, 0, 0, 0, 0];
+              const change = o[0] ? `, pichhle 28 din se ${Math.round(((n[0] - o[0]) / o[0]) * 100)}% ka badlav` : '';
+              let videos = '';
+              const rows: [string, number, number][] = top.rows ?? [];
+              if (rows.length) {
+                const found = await get('https://www.googleapis.com/youtube/v3/videos', { part: 'snippet', id: rows.map((r) => r[0]).join(',') });
+                const title = new Map<string, string>(found.items.map((i: { id: string; snippet: { title: string } }) => [i.id, i.snippet.title]));
+                videos = ' Top videos: ' + rows.map((r) => `${(title.get(r[0]) ?? r[0]).slice(0, 50)}, ${r[1]} views, ${Math.round(r[2])}% dekha gaya`).join('. ') + '.';
               }
-              if (!saved) return 'Pehle likho: connect channel @aapka_handle';
-              const xml = new DOMParser().parseFromString(await fetchPage('ytfeed', saved.id), 'text/xml');
-              const videos = [...xml.getElementsByTagName('entry')].map((e) => ({
-                id: e.getElementsByTagName('id')[0]?.textContent ?? '',
-                title: e.getElementsByTagName('title')[0]?.textContent ?? '',
-                views: Number(e.getElementsByTagName('media:statistics')[0]?.getAttribute('views') ?? 0),
-                likes: Number(e.getElementsByTagName('media:starRating')[0]?.getAttribute('count') ?? 0),
-              }));
-              const before = saved.views ?? {};
-              localStorage.setItem(KEY, JSON.stringify({ id: saved.id, views: Object.fromEntries(videos.map((v) => [v.id, v.views])) }));
-              if (!videos.length) return 'Channel juda, par koi video nahi mila.';
-              const lines = videos.slice(0, 5).map((v) =>
-                `${v.title.slice(0, 60)}: ${v.views} views, ${v.likes} likes${v.id in before ? `, pichhli baar se +${v.views - before[v.id]}` : ''}`);
-              const best = videos.reduce((a, b) => (b.views > a.views ? b : a));
-              return `${lines.join('. ')}. Sabse zyada views: ${best.title.slice(0, 60)}.`;
-            } catch {
-              return 'YouTube se data nahi aaya. Thodi der baad try karo.';
+              return `Total subscribers ${channel.items?.[0]?.statistics?.subscriberCount ?? 'pata nahi'}. Pichhle 28 din: ${n[0]} views${change}. Watch time ${Math.round(n[1] / 60)} ghante, average ${n[2]} second (${Math.round(n[3])}%). Subscribers ${n[4]} aaye, ${n[5]} gaye.${videos}`;
+            } catch (e) {
+              return 'Analytics nahi aaya: ' + (e as Error).message;
             }
           }
           ''')
-          
+
           page = "frontend/src/pages/UltronPage.tsx"
           sub(page, "from '../lib/skills';\n", "from '../lib/skills';\nimport { youtubeCommand } from '../lib/youtube';\n")
           sub(page, "(onPhone() && !isSynced() && memoryCommand(text)) ||", "(onPhone() && (await youtubeCommand(text))) ||\n        (onPhone() && !isSynced() && memoryCommand(text)) ||")
           sub(page, "    return { ...DEFAULTS, ...saved };", "    return { ...DEFAULTS, ...(onPhone() ? { wakeWord: true } : {}), ...saved };")
-          
-          kt = "android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/CommandPlugin.kt"
-          sub(kt, '"news" to "https://news.google.com/rss/search?q=")', '"news" to "https://news.google.com/rss/search?q=", "ytpage" to "https://www.youtube.com/@", "ytfeed" to "https://www.youtube.com/feeds/videos.xml?channel_id=")')
-          sub(kt, 'c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36")', 'c.setRequestProperty("User-Agent", if (a.kind.startsWith("yt")) "Mozilla/5.0 (X11; Linux x86_64)" else "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36")')
-          sub(kt, "out.length < 400_000", 'out.length < if (a.kind == "ytpage") 2_000_000 else 400_000')
+          # Creator ka naam app ki screen se hatao (LICENSE aur NOTICE waise hi rehte hain)
+          import re
+          def cut(p, pattern, new=""):
+              s = open(p, encoding="utf-8").read()
+              s, n = re.subn(pattern, new, s)
+              assert n, f"Nahi mila: {p}: {pattern}"
+              open(p, "w", encoding="utf-8").write(s)
+
+          ps = "frontend/src/components/PhoneSettings.tsx"
+          cut(ps, r"Open source, by Nitish and contributors", "Open source")
+          cut(ps, r"\['instagram', 'Made by Nitish', '@mrashwathama on Instagram'\], ")
+          up = "frontend/src/pages/UltronPage.tsx"
+          cut(up, r"Open Ultron · by Nitish", "Open Ultron")
+          cut(up, r'<div className="jv-sub jv-url">\{REPO\}</div>')
+          cut(up, r'<p className="jv-hint">\s*Made by Nitish: <Instagram />\s*</p>')
+          cut(up, r'\s*<a className="jv-credit"[\s\S]*?</a>')
+          cut(up, r'\s*<Instagram className="jv-reset" />')
+          cut(up, r"/\*\* The maker's Instagram\.[\s\S]*?\n\);\n")
+          cut(up, r"const INSTAGRAM = '[^']*';\n")
+          cut(up, r"openKeyPage, ")
           PY
           python3 /tmp/patch.py
       - uses: actions/setup-node@v4
@@ -76,10 +156,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: ultron-debug-keystore
       - name: APK banao
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;27.2.12479018" > /dev/null
           export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
           cd frontend && npx -y npm@11.19.0 ci && npm run build:tauri
           cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
       - uses: actions/upload-artifact@v4
