@@ -1,0 +1,88 @@
+name: Phone APK
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: YouTube stats aur wake word jodo
+        run: |
+          cat > /tmp/patch.py <<'PY'
+          def sub(p, a, b):
+              s = open(p, encoding="utf-8").read()
+              assert s.count(a) == 1, f"Code badal gaya hai: {p}: {a}"
+              open(p, "w", encoding="utf-8").write(s.replace(a, b))
+          
+          open("frontend/src/lib/youtube.ts", "w", encoding="utf-8").write(r'''import { invoke } from '@tauri-apps/api/core';
+          
+          const KEY = 'ultron.youtube';
+          type Saved = { id: string; views?: Record<string, number> };
+          
+          const fetchPage = async (kind: 'ytpage' | 'ytfeed', query: string): Promise<string> =>
+            (await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind, query })).page ?? '';
+          
+          /** "connect channel @name" and "youtube report". Public numbers only, latest uploads. */
+          export async function youtubeCommand(said: string): Promise<string | null> {
+            const text = said.trim().replace(/^(?:(?:hey|ok|okay)\s+)?(?:ultron[\s,.!]+)?/i, '').replace(/[.!?]+$/, '');
+            const join = text.match(/^(?:connect (?:my )?(?:youtube )?channel|my channel is)\s+@?([\w.-]+)$/i);
+            const report = /^(?:my )?(?:youtube|channel) (?:report|stats)(?: (?:batao|dikhao))?$/i.test(text);
+            if (!join && !report) return null;
+            try {
+              let saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
+              if (join) {
+                const id = (await fetchPage('ytpage', join[1])).match(/(?:channel_id=|"externalId":"|\/channel\/)(UC[\w-]{22})/)?.[1];
+                if (!id) return 'Channel nahi mila. Sahi handle type karke bhejo.';
+                saved = { id };
+              }
+              if (!saved) return 'Pehle likho: connect channel @aapka_handle';
+              const xml = new DOMParser().parseFromString(await fetchPage('ytfeed', saved.id), 'text/xml');
+              const videos = [...xml.getElementsByTagName('entry')].map((e) => ({
+                id: e.getElementsByTagName('id')[0]?.textContent ?? '',
+                title: e.getElementsByTagName('title')[0]?.textContent ?? '',
+                views: Number(e.getElementsByTagName('media:statistics')[0]?.getAttribute('views') ?? 0),
+                likes: Number(e.getElementsByTagName('media:starRating')[0]?.getAttribute('count') ?? 0),
+              }));
+              const before = saved.views ?? {};
+              localStorage.setItem(KEY, JSON.stringify({ id: saved.id, views: Object.fromEntries(videos.map((v) => [v.id, v.views])) }));
+              if (!videos.length) return 'Channel juda, par koi video nahi mila.';
+              const lines = videos.slice(0, 5).map((v) =>
+                `${v.title.slice(0, 60)}: ${v.views} views, ${v.likes} likes${v.id in before ? `, pichhli baar se +${v.views - before[v.id]}` : ''}`);
+              const best = videos.reduce((a, b) => (b.views > a.views ? b : a));
+              return `${lines.join('. ')}. Sabse zyada views: ${best.title.slice(0, 60)}.`;
+            } catch {
+              return 'YouTube se data nahi aaya. Thodi der baad try karo.';
+            }
+          }
+          ''')
+          
+          page = "frontend/src/pages/UltronPage.tsx"
+          sub(page, "from '../lib/skills';\n", "from '../lib/skills';\nimport { youtubeCommand } from '../lib/youtube';\n")
+          sub(page, "(onPhone() && !isSynced() && memoryCommand(text)) ||", "(onPhone() && (await youtubeCommand(text))) ||\n        (onPhone() && !isSynced() && memoryCommand(text)) ||")
+          sub(page, "    return { ...DEFAULTS, ...saved };", "    return { ...DEFAULTS, ...(onPhone() ? { wakeWord: true } : {}), ...saved };")
+          
+          kt = "android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/CommandPlugin.kt"
+          sub(kt, '"news" to "https://news.google.com/rss/search?q=")', '"news" to "https://news.google.com/rss/search?q=", "ytpage" to "https://www.youtube.com/@", "ytfeed" to "https://www.youtube.com/feeds/videos.xml?channel_id=")')
+          sub(kt, 'c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36")', 'c.setRequestProperty("User-Agent", if (a.kind.startsWith("yt")) "Mozilla/5.0 (X11; Linux x86_64)" else "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36")')
+          sub(kt, "out.length < 400_000", 'out.length < if (a.kind == "ytpage") 2_000_000 else 400_000')
+          PY
+          python3 /tmp/patch.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: APK banao
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;27.2.12479018" > /dev/null
+          export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cd frontend && npm ci && npm run build:tauri
+          cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ultron-apk
+          path: android/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
