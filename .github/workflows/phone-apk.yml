@@ -128,13 +128,13 @@ jobs:
           /** Says what works, without the AI. */
           async function diagnose(): Promise<string> {
             const saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
-            if (!saved) return 'BUILD 11. Analytics juda nahi hai. Likho: connect analytics';
+            if (!saved) return 'BUILD 15. Analytics juda nahi hai. Likho: connect analytics';
             try {
               const text = await snapshot(saved);
               const latest = text.split('\n').find((l) => l.startsWith('1|'));
-              return 'BUILD 11. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
+              return 'BUILD 15. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
             } catch (e) {
-              return 'BUILD 11. Data fail: ' + (e as Error).message;
+              return 'BUILD 15. Data fail: ' + (e as Error).message;
             }
           }
 
@@ -322,6 +322,177 @@ jobs:
               }
 
               override fun onServiceConnected() { on = this }''')
+          # App ke apne jawab Devanagari me, taaki Hindi awaaz sahi bole
+          q, n, yt = "frontend/src/lib/quick.ts", "frontend/src/lib/notify.ts", "frontend/src/lib/youtube.ts"
+          sub(q, "'Pehle Accessibility me Ultron Pilot on karo.' : 'Recent apps saaf karne ki koshish kar raha hoon.'", "'पहले Accessibility में Ultron Pilot on करो।' : 'Recent apps साफ़ करने की कोशिश कर रहा हूँ।'")
+          sub(q, "'Kis sheher ka? Bolo: Delhi ka mausam. Ek baar bolne par yaad rahega.'", "'किस शहर का? बोलो, दिल्ली का मौसम। एक बार बोलने पर याद रहेगा।'")
+          sub(q, "`${city} nahi mila. Sheher ka naam type karke dekho.`", "`${city} नहीं मिला। शहर का नाम type करके देखो।`")
+          sub(q, "`${at.name} me abhi ${Math.round(w.current.temperature_2m)} degree, mehsoos ${Math.round(w.current.apparent_temperature)}. Aaj ${Math.round(w.daily.temperature_2m_min[0])} se ${Math.round(w.daily.temperature_2m_max[0])} degree, barish ka chance ${w.daily.precipitation_probability_max[0]}%, nami ${w.current.relative_humidity_2m}%.`",
+                 "`${at.name} में अभी ${Math.round(w.current.temperature_2m)} degree है, महसूस ${Math.round(w.current.apparent_temperature)} जैसा। आज ${Math.round(w.daily.temperature_2m_min[0])} से ${Math.round(w.daily.temperature_2m_max[0])} degree रहेगा, बारिश का chance ${w.daily.precipitation_probability_max[0]}% और नमी ${w.current.relative_humidity_2m}% है।`")
+          sub(q, "'Mausam nahi aaya: '", "'मौसम की जानकारी नहीं आई: '")
+          sub(n, "'Is screen par Ultron ko notification access do, phir dobara poochho.'", "'इस screen पर Ultron को notification access दो, फिर दोबारा पूछो।'")
+          sub(n, "'Abhi koi nayi notification nahi hai.'", "'अभी कोई नई notification नहीं है।'")
+          sub(n, "'Notifications nahi padh paya.'", "'Notifications नहीं पढ़ पाया।'")
+          sub(yt, "'Screen par diye do steps karo.'", "'Screen पर दिए दो steps करो।'")
+          # Bhejne se pehle wale sawaal ka jawab bolkar bhi: "haan" ya "nahi"
+          ps = "android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/PilotService.kt"
+          sub(ps, '''        show(question, listOf("No", "Yes"))
+                  val ok = answers.poll(30, TimeUnit.SECONDS) == true
+                  check()''', '''        show("$question (बोलो: हाँ या नहीं)", listOf("No", "Yes"))
+                  asking = true
+                  main.postDelayed({ listenYes() }, 600)
+                  val ok = try { answers.poll(30, TimeUnit.SECONDS) == true } finally { asking = false; main.post { deafen() } }
+                  check()''')
+          sub(ps, "    // -------------------------------------------------------------- the bar\n", '''    @Volatile private var asking = false
+              private var ear: android.speech.SpeechRecognizer? = null // main thread
+
+              private fun deafen() {
+                  ear?.let { try { it.destroy() } catch (_: Exception) {} }
+                  ear = null
+              }
+
+              /** Listens only while a Yes/No question is up. Only a whole, clear yes counts. */
+              private fun listenYes() {
+                  deafen()
+                  if (!asking || !android.speech.SpeechRecognizer.isRecognitionAvailable(this)) return
+                  val r = android.speech.SpeechRecognizer.createSpeechRecognizer(this)
+                  ear = r
+                  fun again() { if (asking) main.postDelayed({ if (asking) listenYes() }, 500) }
+                  r.setRecognitionListener(object : android.speech.RecognitionListener {
+                      override fun onResults(results: android.os.Bundle?) {
+                          val said = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.lowercase()?.trim() ?: ""
+                          val words = said.split(" ")
+                          val no = words.any { it in setOf("no", "nahi", "nahin", "nahee", "mat", "cancel", "stop", "नहीं", "नही", "मत", "रुको", "नो") }
+                          val yes = said in setOf("yes", "haan", "han", "ha", "haan bhejo", "haan bhej do", "bhej do", "send", "हाँ", "हां", "हा", "यस", "हाँ भेजो", "हां भेजो", "हाँ भेज दो", "हां भेज दो", "भेज दो")
+                          if (no) answers.offer(false) else if (yes) answers.offer(true) else again()
+                      }
+                      override fun onError(error: Int) { again() }
+                      override fun onReadyForSpeech(params: android.os.Bundle?) {}
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(rmsdB: Float) {}
+                      override fun onBufferReceived(buffer: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onPartialResults(partialResults: android.os.Bundle?) {}
+                      override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+                  })
+                  try {
+                      r.startListening(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                          .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                          .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "hi-IN"))
+                  } catch (_: Exception) {}
+              }
+
+              // -------------------------------------------------------------- the bar
+          ''')
+          # Tairta hua orb: har app ke upar. Dabao to Ultron khulta hai, kheencho to hilta hai.
+          q = "frontend/src/lib/quick.ts"
+          sub(q, "  if (!/weather|mausam", r'''  const orb = t.match(/^(?:orb|ऑर्ब) (on|off|chalu|band|चालू|बंद)(?: karo| kro| करो)?$/)?.[1];
+            if (orb) {
+              const on = /^(on|chalu|चालू)$/.test(orb);
+              const { page } = await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind: 'orb', query: on ? 'on' : 'off' });
+              return page === 'OFF' ? 'पहले Accessibility में Ultron Pilot on करो।' : on ? 'Orb चालू है।' : 'Orb बंद कर दिया।';
+            }
+
+            if (!/weather|mausam''')
+          j = "android/src-tauri/gen/android/app/src/main/java/com/ultron/phone/"
+          sub(j + "CommandPlugin.kt", '        if (a.kind == "notify") {', '''        if (a.kind == "orbstate") {
+                      PilotService.on?.moodOrb(a.query)
+                      return invoke.resolve(app.tauri.plugin.JSObject().apply { put("page", "OK") })
+                  }
+                  if (a.kind == "orb") {
+                      val pilot = PilotService.on
+                      pilot?.floatOrb(a.query == "on")
+                      return invoke.resolve(app.tauri.plugin.JSObject().apply { put("page", if (pilot == null) "OFF" else "OK") })
+                  }
+                  if (a.kind == "notify") {''')
+          sub(j + "PilotService.kt", "    override fun onServiceConnected() { on = this }", '''    private var floating: View? = null
+
+              fun floatOrb(show: Boolean) {
+                  getSharedPreferences("ultron_orb", MODE_PRIVATE).edit().putBoolean("on", show).apply()
+                  main.post { if (show) addOrb() else removeOrb() }
+              }
+
+              private fun removeOrb() {
+                  floating?.let { try { getSystemService(WindowManager::class.java).removeView(it); (it as android.webkit.WebView).destroy() } catch (_: Exception) {} }
+                  floating = null
+              }
+
+              private var mood = "idle,#ff3a3a"
+
+              fun moodOrb(next: String) {
+                  if (!Regex("[a-z]+,#[0-9a-fA-F]{6}").matches(next)) return
+                  main.post { mood = next; (floating as? android.webkit.WebView)?.evaluateJavascript("window.mood && mood('$next')", null) }
+              }
+
+              @SuppressLint("ClickableViewAccessibility", "SetJavaScriptEnabled")
+              private fun addOrb() {
+                  if (floating != null) return
+                  val size = (130 * resources.displayMetrics.density).toInt()
+                  val v = android.webkit.WebView(this)
+                  v.settings.javaScriptEnabled = true
+                  v.setBackgroundColor(Color.TRANSPARENT)
+                  v.webViewClient = object : android.webkit.WebViewClient() {
+                      override fun onPageFinished(view: android.webkit.WebView, url: String) { view.evaluateJavascript("window.mood && mood('$mood')", null) }
+                  }
+                  val p = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
+                  p.gravity = Gravity.TOP or Gravity.START
+                  p.x = 0
+                  p.y = resources.displayMetrics.heightPixels / 3
+                  val manager = getSystemService(WindowManager::class.java)
+                  var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
+                  v.setOnTouchListener { _, m -> // only slides: a tap does nothing
+                      if (m.action == MotionEvent.ACTION_DOWN) { downX = m.rawX; downY = m.rawY; startX = p.x; startY = p.y }
+                      else if (m.action == MotionEvent.ACTION_MOVE) { p.x = startX + (m.rawX - downX).toInt(); p.y = startY + (m.rawY - downY).toInt(); manager.updateViewLayout(v, p) }
+                      true
+                  }
+                  try { manager.addView(v, p); floating = v; v.loadUrl("file:///android_asset/orb.html") } catch (_: Exception) {}
+              }
+
+              override fun onServiceConnected() {
+                  on = this
+                  if (getSharedPreferences("ultron_orb", MODE_PRIVATE).getBoolean("on", false)) main.post { addOrb() }
+              }''')
+
+          # App wala hi orb, tairne wali khidki me
+          open("frontend/src/overlayOrb.ts", "w", encoding="utf-8").write(r'''import { NeuralOrb } from './lib/neuralOrb';
+          import { OrbParams, type OrbState } from './lib/orbStates';
+
+          const canvas = document.querySelector('canvas')!;
+          const orb = NeuralOrb.create(canvas, 24000);
+          const params = new OrbParams();
+          let state: OrbState = 'idle';
+          let accent = '#ff3a3a';
+          let since = 0;
+          let last = 0;
+          let wake = -Infinity;
+          let done = -Infinity;
+          (window as unknown as { mood: (m: string) => void }).mood = (m) => {
+            const [next, colour] = m.split(',');
+            state = next as OrbState;
+            accent = colour;
+            since = performance.now();
+            if (state === 'wake') wake = since;
+            if (state === 'success') done = since;
+          };
+          const frame = (t: number) => {
+            requestAnimationFrame(frame);
+            const dt = last ? (t - last) / 1000 : 0;
+            last = t;
+            const voice = 0.35 + 0.3 * Math.abs(Math.sin(t / 130) * Math.sin(t / 370));
+            orb?.render({ t: t / 1000, dt, params: params.step(state, dt), stateAge: (t - since) / 1000,
+              amp: state === 'speak' ? voice : 0, listen: state === 'listen' ? voice * 0.5 : 0,
+              sinceWake: (t - wake) / 1000, sinceDone: (t - done) / 1000, accent });
+          };
+          requestAnimationFrame(frame);
+          ''')
+          assets = "android/src-tauri/gen/android/app/src/main/assets/"
+          import os
+          os.makedirs(assets, exist_ok=True)
+          open(assets + "orb.html", "w").write('<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0;background:transparent"><canvas width="390" height="390" style="width:100vw;height:100vh;display:block"></canvas><script src="overlayorb.js"></script>')
+          sub(q, "export async function quickCommand", "export function mirrorOrb(state: string, accent: string): void {\n  void invoke('plugin:ultroncommand|lookup', { kind: 'orbstate', query: `${state},${accent}` }).catch(() => undefined);\n}\n\nexport async function quickCommand")
+          sub(page, "import { quickCommand } from '../lib/quick';", "import { mirrorOrb, quickCommand } from '../lib/quick';")
+          sub(page, "          orbState = state;\n          orbSince = t;\n", "          orbState = state;\n          orbSince = t;\n          if (onPhone()) mirrorOrb(state, ACCENTS[settingsRef.current.accent].c);\n")
           PY
           python3 /tmp/patch.py
       - uses: actions/setup-node@v4
@@ -345,6 +516,7 @@ jobs:
           mkdir -p ~/.android
           [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
           cd frontend && npx -y npm@11.19.0 ci && npm run build:tauri
+          npx -y esbuild@0.25.0 src/overlayOrb.ts --bundle --minify --format=iife --outfile=../android/src-tauri/gen/android/app/src/main/assets/overlayorb.js
           cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
       - name: Hamesha same key se sign karo
         run: |
