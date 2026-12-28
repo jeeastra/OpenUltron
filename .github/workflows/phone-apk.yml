@@ -128,13 +128,13 @@ jobs:
           /** Says what works, without the AI. */
           async function diagnose(): Promise<string> {
             const saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
-            if (!saved) return 'BUILD 10. Analytics juda nahi hai. Likho: connect analytics';
+            if (!saved) return 'BUILD 11. Analytics juda nahi hai. Likho: connect analytics';
             try {
               const text = await snapshot(saved);
               const latest = text.split('\n').find((l) => l.startsWith('1|'));
-              return 'BUILD 10. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
+              return 'BUILD 11. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
             } catch (e) {
-              return 'BUILD 10. Data fail: ' + (e as Error).message;
+              return 'BUILD 11. Data fail: ' + (e as Error).message;
             }
           }
 
@@ -252,6 +252,76 @@ jobs:
                   </service>
 
                   <!-- Gemma on the phone's graphics chip''')
+          # Mausam seedha jawab, recent apps saaf karna, aur Pilot mode me sawaal AI ke paas
+          open("frontend/src/lib/quick.ts", "w", encoding="utf-8").write(r'''import { invoke } from '@tauri-apps/api/core';
+
+          const CITY = 'ultron.phone.city';
+
+          export async function quickCommand(said: string): Promise<string | null> {
+            const t = said.toLowerCase().replace(/^(?:hey |ok )?ultron[\s,.!]+/, '').replace(/[.?!।]+$/, '').trim();
+
+            if (/(recent|रीसेंट).{0,20}(clear|saaf|saf|band|hata|साफ|साफ़|बंद|क्लियर)|(clear|close) (?:all )?recent|(क्लियर|साफ़?).{0,10}रीसेंट/.test(t)) {
+              const { page } = await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind: 'recents', query: '' });
+              return page === 'OFF' ? 'Pehle Accessibility me Ultron Pilot on karo.' : 'Recent apps saaf karne ki koshish kar raha hoon.';
+            }
+
+            if (!/weather|mausam|mosam|barish|baarish|मौसम|बारिश/.test(t)) return null;
+            const skip = /^(aaj|kal|abhi|yaha|yahan|the|today|आज|कल|अभी|यहां|यहाँ)$/;
+            const found = t.match(/([\p{L}\p{M}]{2,}) (?:ka|ki|ke|me|mein|का|की|में) (?:(?:aaj|आज) (?:ka |का )?)?(?:weather|mausam|mosam|barish|baarish|मौसम|बारिश)/u)?.[1]
+              ?? t.match(/(?:weather|mausam|मौसम) (?:in|of|for) ([\p{L}\p{M} ]{2,40})/u)?.[1];
+            const city = found && !skip.test(found) ? found.trim() : localStorage.getItem(CITY) || '';
+            if (!city) return 'Kis sheher ka? Bolo: Delhi ka mausam. Ek baar bolne par yaad rahega.';
+            try {
+              const get = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(10_000) })).json();
+              const lang = /[\u0900-\u097f]/.test(city) ? 'hi' : 'en';
+              const at = (await get(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=${lang}&name=${encodeURIComponent(city)}`)).results?.[0];
+              if (!at) return `${city} nahi mila. Sheher ka naam type karke dekho.`;
+              const w = await get(`https://api.open-meteo.com/v1/forecast?latitude=${at.latitude}&longitude=${at.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`);
+              localStorage.setItem(CITY, city);
+              return `${at.name} me abhi ${Math.round(w.current.temperature_2m)} degree, mehsoos ${Math.round(w.current.apparent_temperature)}. Aaj ${Math.round(w.daily.temperature_2m_min[0])} se ${Math.round(w.daily.temperature_2m_max[0])} degree, barish ka chance ${w.daily.precipitation_probability_max[0]}%, nami ${w.current.relative_humidity_2m}%.`;
+            } catch (e) {
+              return 'Mausam nahi aaya: ' + (e as Error).message;
+            }
+          }
+          ''')
+          sub(page, "from '../lib/notify';\n", "from '../lib/notify';\nimport { quickCommand } from '../lib/quick';\n")
+          sub(page, "(onPhone() && (await notifyCommand(text))) ||", "(onPhone() && (await notifyCommand(text))) ||\n        (onPhone() && (await quickCommand(text))) ||")
+          sub(page, "if (onPhone() && flyingRef.current) {\n        const said = await fly(", "if (onPhone() && flyingRef.current && !/\\?|\\b(kya|kitn\\w*|kaun|kab|kyu)\\b|क्या|कितन|कौन/i.test(text)) {\n        const said = await fly(")
+
+          sub(java + "CommandPlugin.kt", '        if (a.kind == "notify") {', '''        if (a.kind == "recents") {
+                      val pilot = PilotService.on
+                      pilot?.clearRecents()
+                      return invoke.resolve(app.tauri.plugin.JSObject().apply { put("page", if (pilot == null) "OFF" else "OK") })
+                  }
+                  if (a.kind == "notify") {''')
+          sub(java + "PilotService.kt", "    override fun onServiceConnected() { on = this }", '''    fun clearRecents() {
+                  performGlobalAction(GLOBAL_ACTION_RECENTS)
+                  main.postDelayed({ tapClear(6) }, 1200)
+              }
+
+              private fun tapClear(tries: Int) {
+                  val label = Regex("clear all|close all|सभी हटाएं|सब साफ़|सभी साफ़", RegexOption.IGNORE_CASE)
+                  fun find(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                      if (n == null) return null
+                      if (label.containsMatchIn("${n.text ?: ""} ${n.contentDescription ?: ""}")) return n
+                      for (i in 0 until n.childCount) find(n.getChild(i))?.let { return it }
+                      return null
+                  }
+                  var hit = windows.firstNotNullOfOrNull { find(it.root) }
+                  while (hit != null && !hit.isClickable) hit = hit.parent
+                  if (hit != null) { hit.performAction(AccessibilityNodeInfo.ACTION_CLICK); return }
+                  if (tries <= 0) return
+                  // Stock Android keeps "Clear all" past the last card: swipe towards it and look again
+                  val screen = resources.displayMetrics
+                  val path = Path().apply {
+                      moveTo(screen.widthPixels * 0.15f, screen.heightPixels * 0.5f)
+                      lineTo(screen.widthPixels * 0.9f, screen.heightPixels * 0.5f)
+                  }
+                  dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 200)).build(), null, null)
+                  main.postDelayed({ tapClear(tries - 1) }, 700)
+              }
+
+              override fun onServiceConnected() { on = this }''')
           PY
           python3 /tmp/patch.py
       - uses: actions/setup-node@v4
