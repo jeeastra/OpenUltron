@@ -82,6 +82,7 @@ jobs:
 
           /** Only the login is a fixed command. Every question goes to the AI, with the channel's data. */
           export async function youtubeCommand(said: string): Promise<string | null> {
+            if (/^(?:ultron[\s,.!]+)?(?:yt|youtube) test[.!]?$/i.test(said.trim())) return diagnose();
             if (!/^(?:ultron[\s,.!]+)?connect (?:my )?(?:youtube )?analytics[.!]?$/i.test(said.trim())) return null;
             setup();
             return 'Screen par diye do steps karo.';
@@ -107,9 +108,9 @@ jobs:
             const ids: string = list.items.map((i: { contentDetails: { videoId: string } }) => i.contentDetails.videoId).join(',');
             const [videos, daily, perVideo, traffic] = await Promise.all([
               ids ? get(data + 'videos', { part: 'snippet,statistics', id: ids }) : { items: [] },
-              report({ startDate: day(60), dimensions: 'day' }),
-              report({ startDate: '2006-01-01', dimensions: 'video', sort: '-views', maxResults: '200' }),
-              report({ startDate: day(28), dimensions: 'insightTrafficSourceType', metrics: 'views,estimatedMinutesWatched' }),
+              report({ startDate: day(60), dimensions: 'day' }).catch((e) => ({ rows: [['daily data fail: ' + e.message]] })),
+              report({ startDate: '2006-01-01', dimensions: 'video', sort: '-views', maxResults: '200' }).catch(() => ({ rows: [] })),
+              report({ startDate: day(28), dimensions: 'insightTrafficSourceType', metrics: 'views,estimatedMinutesWatched' }).catch(() => ({ rows: [] })),
             ]);
             const stats = new Map<string, (string | number)[]>((perVideo.rows ?? []).map((r: (string | number)[]) => [r[0] as string, r.slice(1)]));
             type Item = { id: string; snippet: { title: string; publishedAt: string }; statistics: Record<string, string> };
@@ -122,6 +123,19 @@ jobs:
               `Latest uploads, 1 is newest (no|title|published|views now|likes now|comments now|then all-time ${metrics.replace(/,/g, '|')}):`, rows.join('\n'),
               'Traffic sources, last 28 days (source|views|minutes):', table(traffic.rows),
             ].join('\n');
+          }
+
+          /** Says what works, without the AI. */
+          async function diagnose(): Promise<string> {
+            const saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
+            if (!saved) return 'BUILD 9. Analytics juda nahi hai. Likho: connect analytics';
+            try {
+              const text = await snapshot(saved);
+              const latest = text.split('\n').find((l) => l.startsWith('1|'));
+              return 'BUILD 9. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
+            } catch (e) {
+              return 'BUILD 9. Data fail: ' + (e as Error).message;
+            }
           }
 
           /** Extra system text for the AI when the question is about the channel. */
