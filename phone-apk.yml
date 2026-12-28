@@ -203,6 +203,13 @@ jobs:
           [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
           cd frontend && npx -y npm@11.19.0 ci && npm run build:tauri
           cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+      - name: Hamesha same key se sign karo
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for apk in $(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk'); do
+            "$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey "$apk"
+            "$BT/apksigner" verify --print-certs "$apk" | grep SHA-256
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ultron-apk
