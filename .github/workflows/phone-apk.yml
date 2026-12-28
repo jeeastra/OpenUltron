@@ -128,13 +128,13 @@ jobs:
           /** Says what works, without the AI. */
           async function diagnose(): Promise<string> {
             const saved: Saved | null = JSON.parse(localStorage.getItem(KEY) || 'null');
-            if (!saved) return 'BUILD 9. Analytics juda nahi hai. Likho: connect analytics';
+            if (!saved) return 'BUILD 10. Analytics juda nahi hai. Likho: connect analytics';
             try {
               const text = await snapshot(saved);
               const latest = text.split('\n').find((l) => l.startsWith('1|'));
-              return 'BUILD 9. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
+              return 'BUILD 10. Data aa gaya. ' + text.split('\n')[0] + ' Latest upload: ' + (latest ?? 'nahi mila');
             } catch (e) {
-              return 'BUILD 9. Data fail: ' + (e as Error).message;
+              return 'BUILD 10. Data fail: ' + (e as Error).message;
             }
           }
 
@@ -179,6 +179,79 @@ jobs:
           cut(up, r"const INSTAGRAM = '[^']*';\n")
           cut(up, r"openKeyPage, ")
           sub(page, "(await facts(text, abort.signal))", "(await facts(text, abort.signal)) + (await youtubeContext(text))")
+          # Notifications bolkar, aur Hinglish me mausam / chhoti jankari
+          open("frontend/src/lib/notify.ts", "w", encoding="utf-8").write(r'''import { invoke } from '@tauri-apps/api/core';
+
+          /** Read on the phone itself: notifications are not sent to the AI. */
+          export async function notifyCommand(said: string): Promise<string | null> {
+            const t = said.toLowerCase();
+            if (!/notification|नोटिफिकेशन/.test(t) || /setting|band|\boff\b|mute/.test(t)) return null;
+            if (!/padh|read|batao|bata|suna|dikha|dekho|check|aaye|aayi|kya|new|पढ़|बताओ|सुना|क्या/.test(t)) return null;
+            try {
+              const { page } = await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind: 'notify', query: '' });
+              if (page === 'OFF') return 'Is screen par Ultron ko notification access do, phir dobara poochho.';
+              return page || 'Abhi koi nayi notification nahi hai.';
+            } catch {
+              return 'Notifications nahi padh paya.';
+            }
+          }
+
+          /** "delhi ka mausam" and "aaj sone ka rate" become words the phone's own lookup knows. */
+          export function hinglish(said: string): string {
+            const t = said.trim().replace(/^ultron[\s,.!]+/i, '').replace(/[.?!]+$/, '');
+            if (/mausam|mosam|barish|baarish/i.test(t)) {
+              const city = t.match(/([a-z]{3,}) (?:ka|ki|me|mein) (?:aaj (?:ka )?)?(?:mausam|mosam|barish|baarish)/i)?.[1];
+              return city && !/^(aaj|kal|abhi|yaha|yahan)$/i.test(city) ? `weather in ${city}` : 'weather';
+            }
+            if (!/\b(mera|meri|mere|my|channel|video|notification)\b/i.test(t) && /\b(rate|price|daam|bhav|score|kab hai|kisne jeeta|taaza|latest)\b/i.test(t)) return `search for ${t}`;
+            return said;
+          }
+          ''')
+          sub(page, "from '../lib/youtube';\n", "from '../lib/youtube';\nimport { hinglish, notifyCommand } from '../lib/notify';\n")
+          sub(page, "(onPhone() && (await youtubeCommand(text))) ||", "(onPhone() && (await youtubeCommand(text))) ||\n        (onPhone() && (await notifyCommand(text))) ||")
+          sub(page, "(await facts(text, abort.signal))", "(await facts(hinglish(text), abort.signal))")
+
+          main = "android/src-tauri/gen/android/app/src/main/"
+          java = main + "java/com/ultron/phone/"
+          open(java + "NotifyService.kt", "w", encoding="utf-8").write('''package com.ultron.phone
+
+          import android.app.Notification
+          import android.service.notification.NotificationListenerService
+
+          class NotifyService : NotificationListenerService() {
+              companion object { @Volatile var on: NotifyService? = null }
+              override fun onListenerConnected() { on = this }
+              override fun onListenerDisconnected() { on = null }
+
+              fun latest(): String = activeNotifications
+                  .filter { !it.isOngoing && (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
+                  .sortedByDescending { it.postTime }
+                  .take(8)
+                  .joinToString(". ") { n ->
+                      val app = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(n.packageName, 0)).toString() } catch (_: Exception) { n.packageName }
+                      val extras = n.notification.extras
+                      val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+                      var text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+                      if (Regex("otp|code|password|pin", RegexOption.IGNORE_CASE).containsMatchIn("$title $text")) text = text.replace(Regex("[0-9]{4,8}"), "****")
+                      "$app: $title, ${text.take(120)}"
+                  }
+          }
+          ''')
+          sub(java + "CommandPlugin.kt", "        val base = LOOKUPS[a.kind] ?:", '''        if (a.kind == "notify") {
+                      val service = NotifyService.on
+                      if (service == null) activity.startActivity(android.content.Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                      return invoke.resolve(app.tauri.plugin.JSObject().apply { put("page", service?.latest() ?: "OFF") })
+                  }
+                  val base = LOOKUPS[a.kind] ?:''')
+          sub(main + "AndroidManifest.xml", "        <!-- Gemma on the phone's graphics chip", '''        <service
+                      android:name=".NotifyService"
+                      android:exported="true"
+                      android:label="Ultron notifications"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+                  </service>
+
+                  <!-- Gemma on the phone's graphics chip''')
           PY
           python3 /tmp/patch.py
       - uses: actions/setup-node@v4
